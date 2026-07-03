@@ -50,8 +50,6 @@ PRINT_OVERRIDE_SCRIPT = """
 })();
 """
 
-# Trechos das mensagens de erro conhecidas exibidas pelo portal (usados como fallback
-# caso o seletor genérico do ícone de erro não funcione).
 MENSAGENS_ERRO_CONHECIDAS = [
     "não foi possível emitir",
     "não são suficientes para geração",
@@ -60,20 +58,12 @@ MENSAGENS_ERRO_CONHECIDAS = [
 
 
 class ErroEmissaoDocumento(Exception):
-    """
-    Levantada quando o portal exibe um modal de erro de negócio durante a emissão
-    (ex.: pendência financeira, cadastro incompleto, campo obrigatório faltando).
-    Isso é diferente de um erro técnico/timeout: significa que o portal respondeu
-    normalmente, mas recusou a emissão do documento.
-    """
-
     def __init__(self, mensagem: str):
         self.mensagem = mensagem.strip()
         super().__init__(self.mensagem)
 
 
 async def fechar_tour_boas_vindas(page: Page, timeout_ms: int = 5000) -> None:
-    """Fecha o modal 'Olá! A Página Principal está de cara nova...' se ele aparecer."""
     try:
         modal = page.get_by_text("Olá!", exact=True)
         await modal.wait_for(state="visible", timeout=timeout_ms)
@@ -95,12 +85,6 @@ async def fechar_tour_boas_vindas(page: Page, timeout_ms: int = 5000) -> None:
 
 
 async def verificar_modal_erro(page: Page, timeout_ms: int = 3000) -> Optional[str]:
-    """
-    Verifica se um modal de erro de negócio (ícone de "X" vermelho + botão "Fechar")
-    apareceu na tela. Retorna o texto da mensagem, ou None se nenhum modal foi detectado
-    dentro do timeout.
-    """
-    # 1) Tenta pelo ícone de erro (padrão SweetAlert2, comum nesse tipo de modal)
     seletores_icone_erro = [
         ".swal2-icon-error",
         ".swal2-icon.swal2-error",
@@ -125,7 +109,6 @@ async def verificar_modal_erro(page: Page, timeout_ms: int = 3000) -> Optional[s
         except Exception:
             continue
 
-    # 2) Fallback: procura diretamente pelo texto das mensagens conhecidas
     for trecho in MENSAGENS_ERRO_CONHECIDAS:
         try:
             elemento = page.get_by_text(trecho, exact=False).first
@@ -139,7 +122,6 @@ async def verificar_modal_erro(page: Page, timeout_ms: int = 3000) -> Optional[s
 
 
 async def fechar_modal_erro(page: Page, timeout_ms: int = 3000) -> None:
-    """Fecha o modal de erro clicando no botão 'Fechar', se existir."""
     try:
         botao = page.get_by_role("button", name="Fechar").first
         await botao.click(timeout=timeout_ms)
@@ -148,7 +130,6 @@ async def fechar_modal_erro(page: Page, timeout_ms: int = 3000) -> None:
 
 
 async def salvar_debug(page: Page, prefixo: str) -> None:
-    """Salva screenshot + HTML da página atual na pasta debug/, para diagnóstico."""
     try:
         DEBUG_DIR.mkdir(exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -161,7 +142,6 @@ async def salvar_debug(page: Page, prefixo: str) -> None:
 
 async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Path:
     async with async_playwright() as p:
-        # Flags extras recomendadas para rodar headless em servidores/containers Linux
         browser = await p.chromium.launch(
             headless=headless,
             args=[
@@ -214,8 +194,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
             await campo_cnpj.click()
             await campo_cnpj.press_sequentially(CNPJ, delay=50)
 
-            # Alguns cadastros incompletos disparam o modal de erro já nesta etapa
-            # (ex.: "Código de emissão não informado!"), antes mesmo de clicar em Imprimir.
             erro_pre_impressao = await verificar_modal_erro(page, timeout_ms=1500)
             if erro_pre_impressao:
                 print(f"  -> Portal recusou a emissão: {erro_pre_impressao}")
@@ -231,8 +209,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             pdf_path = OUTPUT_DIR / f"certidao_negativa_{cnpj_limpo}_{timestamp}.pdf"
 
-            # Escuta a abertura de uma nova aba sem bloquear (permite checar o modal de erro
-            # em paralelo, já que nem sempre uma nova aba será aberta).
             nova_aba = {}
 
             def _on_new_page(p_new):
@@ -243,8 +219,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
             await botao_imprimir.click()
             await page.wait_for_timeout(2000)
 
-            # Verifica se o portal recusou a emissão (pendência financeira, cadastro
-            # incompleto, etc.) em vez de abrir o documento.
             erro = await verificar_modal_erro(page, timeout_ms=2000)
             if erro:
                 print(f"  -> Portal recusou a emissão: {erro}")
@@ -262,7 +236,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
 
             await doc_page.wait_for_timeout(1500)
 
-            # Segunda checagem: caso o erro apareça na própria aba do documento
             erro_doc = await verificar_modal_erro(doc_page, timeout_ms=1500)
             if erro_doc:
                 print(f"  -> Portal recusou a emissão: {erro_doc}")
@@ -287,7 +260,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
                     await asyncio.wait_for(print_event.wait(), timeout=5)
                 except asyncio.TimeoutError:
                     pass
-                # page.pdf() só é suportado em modo headless do Chromium
                 await doc_page.pdf(path=str(pdf_path), print_background=True, format="A4")
                 print("  -> PDF gerado via print-to-pdf do Chromium.")
 
@@ -295,9 +267,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
             return pdf_path
 
         except ErroEmissaoDocumento:
-            # Erro de negócio (não técnico): já foi logado e o debug já foi salvo acima.
-            # Repropaga para quem chamou a função decidir o que fazer (ex.: notificar,
-            # marcar CNPJ como "com pendência" em uma planilha, etc.).
             raise
 
         except PlaywrightTimeoutError:
@@ -305,8 +274,6 @@ async def emitir_certidao(headless: bool = True, timeout_ms: int = 30000) -> Pat
             raise
 
         finally:
-            # Garante que o browser feche mesmo se algo falhar no meio do caminho.
-            # Importante em headless/servidor para não deixar processos Chromium presos.
             await browser.close()
 
 
